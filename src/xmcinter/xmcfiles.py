@@ -15,6 +15,8 @@ Contains the following functions:
 #----------------------------------------------------------
 #Import common modules
 import os
+import sys
+import time
 import numpy as np
 import pandas as pd
 from . import file_utilities as fu
@@ -82,7 +84,7 @@ def read_parnames(runpath):
 
 #----------------------------------------------------------
 def merge_output(runpath='./',filetype='deconvolution',save=True,sep='\t',
-                 itmin=0,itmax=None):
+                 itmin=0,itmax=None,progress=True):
     """
     Author: Kari A. Frank 
     Date: October 16, 2015
@@ -111,10 +113,14 @@ def merge_output(runpath='./',filetype='deconvolution',save=True,sep='\t',
       itmin/itmax  -- optionally specify the minimum and maximum iterations
                       to read
 
+      progress     -- show a text progress bar while processing files
+                      (default=True; no additional packages required)
+
     Output:
       - if save=True, writes a text file <filetype>_merged.txt into the 
         runpath directory
       - returns a pandas dataframe containing data from all the input files
+      - prints the total number of distinct iterations included in the dataframe
 
     Usage Notes:
       - overwrites the file if it already exists
@@ -138,6 +144,34 @@ def merge_output(runpath='./',filetype='deconvolution',save=True,sep='\t',
     # - remove less than itmin, greater than itmax -
     filelist = [f for f in filelist_raw if (int(f.split('.')[-1]) >= itmin and int(f.split('.')[-1]) <= itmax)]
 
+    if not filelist:
+        raise ValueError(f'No {filetype} files found in the requested iteration range.')
+
+    # Progress measures files processed, independently of their iteration labels.
+    total_files = len(filelist)
+    started = time.monotonic()
+    last_update = started
+
+    def show_progress(completed):
+        nonlocal last_update
+        if not progress:
+            return
+        now = time.monotonic()
+        # Limit notebook/terminal updates to ten per second, plus start and finish.
+        if completed not in (0, total_files) and now - last_update < 0.1:
+            return
+        last_update = now
+        fraction = completed / total_files
+        filled = int(24 * fraction)
+        bar = '#' * filled + '-' * (24 - filled)
+        elapsed = now - started
+        message = (f'\rMerging {filetype}: [{bar}] {fraction:6.1%} '
+                   f'({completed}/{total_files} files) {elapsed:.1f}s')
+        print(message, end='\n' if completed == total_files else '',
+              file=sys.stderr, flush=True)
+
+    show_progress(0)
+
     # --Initialize dataframe with first file --
     
     # - read file - 
@@ -160,9 +194,10 @@ def merge_output(runpath='./',filetype='deconvolution',save=True,sep='\t',
     # - get iteration number and add as column - 
     iternum = int(filelist[0].split('.')[-1]) # returns integer
     datatable['iteration'] = iternum
+    show_progress(1)
 
     # -- Loop through files and concatenate into single dataframe --
-    for f in filelist[1:]:        
+    for completed, f in enumerate(filelist[1:], start=2):
         if os.stat(runpath+'/'+f).st_size > 0:
             newframe = pd.read_table(runpath+'/'+f,sep=r'\s+',
                                      header=None)
@@ -173,13 +208,15 @@ def merge_output(runpath='./',filetype='deconvolution',save=True,sep='\t',
             newframe = remove_nans(newframe,filename=f)
             datatable = pd.concat([datatable,newframe],
                                   ignore_index=True)
-            if iternum%500 == 0:
-                print('Read iteration '+str(iternum))
         else:
             print('Warning: '+f+' is missing or empty. Skipping.')
+        show_progress(completed)
     # -- Write to file --
     if save == True: datatable.to_csv(runpath+'/'+filetype+'_merged.txt',
                                       sep=sep)
+
+    niterations = datatable['iteration'].nunique()
+    print(f'Total iterations merged: {niterations}')
 
     return datatable
 
