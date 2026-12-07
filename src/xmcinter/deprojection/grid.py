@@ -1,7 +1,5 @@
 import numpy as np
-import matplotlib.pyplot as plt
-from matplotlib.colors import LogNorm
-from matplotlib.cm import ScalarMappable
+
 
 def cube_3d_grid(df_3d, grid_size=10):
     """
@@ -63,6 +61,7 @@ def cube_3d_grid(df_3d, grid_size=10):
 
     return grid, grid_edges, result
 
+
 def plot_3d(
     df,
     edges,
@@ -94,105 +93,11 @@ def plot_3d(
     if plot_type not in value_columns:
         raise ValueError("plot_type must be 'count', 'luminosity', or 'density'")
 
-    quantity = value_columns[plot_type]
-    address_columns = ["cube_x", "cube_y", "cube_z"]
-    required = address_columns + [quantity]
-    missing = [column for column in required if column not in df.columns]
-    if missing:
-        raise ValueError(f"Missing prepared columns: {missing}")
-    if df.duplicated(address_columns).any():
-        raise ValueError("Prepare exactly one row per cube before plotting")
+    from .blob_plots import deprojected_3D_sequence
 
-    if len(edges) != 3:
-        raise ValueError("edges must contain the phi, psi, and z boundaries")
-    edges = tuple(np.asarray(edge, dtype=float) for edge in edges)
-    for edge in edges:
-        if (
-            edge.ndim != 1
-            or len(edge) < 2
-            or not np.isfinite(edge).all()
-            or not np.all(np.diff(edge) > 0)
-        ):
-            raise ValueError("Each edge array must be finite and strictly increasing")
-    shape = tuple(len(edge) - 1 for edge in edges)
-
-    addresses = df[address_columns].to_numpy(dtype=float)
-    if (
-        not np.isfinite(addresses).all()
-        or not np.equal(addresses, np.floor(addresses)).all()
-        or np.any(addresses < 0)
-        or np.any(addresses >= np.asarray(shape))
-    ):
-        raise ValueError("Cube addresses must be integer indices within edges")
-    indices = addresses.astype(int)
-
-    thresholds = np.asarray(thresholds, dtype=float)
-    if thresholds.ndim != 1 or thresholds.size == 0 or not np.isfinite(thresholds).all():
-        raise ValueError("thresholds must be a nonempty sequence of finite cutoffs")
-
-    values = df[quantity].to_numpy(dtype=float)
-    positive = np.isfinite(values) & (values > 0)
-    if not positive.any():
-        raise ValueError(f"No positive, finite {quantity} values to plot")
-
-    # Arrange prepared values at their existing cube addresses.
-    voxel_values = np.full(shape, np.nan)
-    voxel_values[tuple(indices[positive].T)] = values[positive]
-    occupied = np.isfinite(voxel_values)
-    X, Y, Z = np.meshgrid(*edges, indexing="ij")
-
-    # Color scaling only; the supplied physical values are unchanged.
-    vmin = values[positive].min()
-    vmax = values[positive].max()
-    if vmin == vmax:
-        vmin /= np.sqrt(10)
-        vmax *= np.sqrt(10)
-    norm = LogNorm(vmin=vmin, vmax=vmax)
-    cmap = plt.colormaps[color]
-    safe_values = np.where(occupied, voxel_values, vmin)
-    normalized = norm(safe_values.ravel()).reshape(shape)
-    facecolors = cmap(normalized)
-
-    fig, axes = plt.subplots(
-        1,
-        len(thresholds),
-        figsize=(6 * len(thresholds) + 1, 6),
-        subplot_kw={"projection": "3d"},
-        constrained_layout=True,
-        squeeze=False,
+    if thresholds is None:
+        raise ValueError("Pass numeric thresholds or use deprojected_3D_sequence for quantiles")
+    return deprojected_3D_sequence(
+        df, edges, value_columns[plot_type], thresholds=thresholds, color=color,
+        show=show, colorbar_label=colorbar_label,
     )
-    axes = axes.ravel()
-
-    for ax, threshold in zip(axes, thresholds):
-        visible = occupied & (voxel_values >= threshold)
-        ax.voxels(
-            X, Y, Z, visible,
-            facecolors=facecolors,
-            edgecolor=(0, 0, 0, 0.2),
-            linewidth=0.2,
-            shade=False,
-        )
-        ax.set_title(
-            f"{quantity} >= {threshold:.3g}\n"
-            f"{visible.sum():,} selected voxels"
-        )
-        ax.set(
-            xlabel="Phi", ylabel="Psi", zlabel="z",
-            xlim=(edges[0][0], edges[0][-1]),
-            ylim=(edges[1][0], edges[1][-1]),
-            zlim=(edges[2][0], edges[2][-1]),
-        )
-        # Set the orientation before the proportions to preserve equal scaling.
-        ax.view_init(elev=25, azim=35, vertical_axis="y")
-        ax.set_box_aspect(tuple(edge[-1] - edge[0] for edge in edges))
-
-    fig.colorbar(
-        ScalarMappable(norm=norm, cmap=cmap),
-        ax=axes,
-        label=quantity if colorbar_label is None else colorbar_label,
-        shrink=0.65,
-        pad=0.03,
-    )
-    if show:
-        plt.show()
-    return fig, axes
